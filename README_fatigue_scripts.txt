@@ -9,6 +9,7 @@ Files in C:\SeabedAnalysis
   extract_mech_strain.py       Optional. Max / min mechanical strain along KP.
   extract_local_u2.py          Optional. Local U2 along KP for chosen steps.
   extract_local_u1.py          Optional. Local U1 (axial) along KP for chosen steps.
+  extract_local_u3.py          Optional. U3 (vertical) along KP for chosen steps.
   PipelineResultPlots.xlsm     Separate workbook that plots tension, Z, strain,
                                local U2, COPEN and CPRESS, one tab each.
   run_fatigue_workbook.py      Step 2. Feeds the reports to the Excel workbook.
@@ -160,12 +161,20 @@ uses its KP routines). The ODB needs COPEN and CPRESS in *CONTACT OUTPUT.
      abaqus python extract_contact.py --odb model.odb --list
      abaqus python extract_contact.py --odb model.odb --step 22 23
      abaqus python extract_contact.py --odb model.odb --step 22 23 --elset DBM_MIDDLE DBM_SHOULDER
+     abaqus python extract_contact.py --odb model.odb --all-steps --var CPRESS CSHEAR2
 
    Options
      --odb FILE          ODB file.
      --step S1 [S2 ...]  Steps to report (number or part of the name; default
                          the last step). One column per step.
-     --var COPEN CPRESS  Variables to extract (default both).
+     --var V1 [V2 ...]   COPEN, CPRESS, CSHEAR1, CSHEAR2 (default COPEN CPRESS).
+                         CSHEAR1/2 are the frictional shear stresses in the two
+                         slip directions of the contact surface; check in the
+                         model which one is lateral and which axial. Where
+                         several contact pairs meet a node, the largest
+                         magnitude (with its sign) is kept.
+     --step-range A B    Step numbers, first and last (several ranges allowed).
+     --all-steps         Every step of the ODB, one column per step.
      --elset N1 [N2 ...] Element sets to report, one report per set (default
                          the whole pipeline). Nodes of a set that are not
                          pipeline nodes, e.g. a DBM surface, get the KP of the
@@ -181,8 +190,8 @@ uses its KP routines). The ODB needs COPEN and CPRESS in *CONTACT OUTPUT.
      --out-dir DIR       Output folder (default contact_reports).
      --list              Print steps, element sets and contact output names.
 
-   Output: COPEN_<set>.rpt and CPRESS_<set>.rpt (KP in m, then one column per
-   step, in model units). Import them with button 7 of the workbook.
+   Output: COPEN_<set>.rpt, CPRESS_<set>.rpt and CSHEAR2_<set>.rpt etc. (KP in m, then one column per
+   step, in model units). Import them with button 1 of PipelineResultPlots.xlsm (COPEN and CPRESS also with button 7 of the fatigue workbook).
 
 
 EFFECTIVE TENSION, Z COORDINATE AND MECHANICAL STRAIN (PipelineResultPlots.xlsm)
@@ -263,6 +272,23 @@ Keep both scripts in the same folder as extract_stress_ranges.py.
 
    Local U1 = global U projected on the pipe axis, positive towards
    increasing KP. Output: LOCALU1.rpt, one column per step, at the nodes.
+   Import LOCALU1.rpt with button 1 of PipelineResultPlots.xlsm (LocalU1 tab).
+
+   U3 (vertical displacement), extract_local_u3.py, same options as U1 plus:
+
+     abaqus python extract_local_u3.py --odb model.odb --step 22 23 --relative-to 5
+     abaqus python extract_local_u3.py --odb model.odb --step 22 23 --direction normal --aslaid-step 5
+
+     --direction vertical|normal vertical (default) = global vertical axis,
+                                 positive up (opposite to the pipe weight);
+                                 normal = local axis normal to the pipe in the
+                                 vertical plane, positive up. They differ by
+                                 the slope angle (about 0.4 % at 5 degrees).
+     --vertical-axis x|y|z       Global vertical axis (default z).
+     --aslaid-step STEP          Pipe axis for --direction normal (default the
+                                 original mesh).
+
+   Output: LOCALU3.rpt; import with button 1 (LocalU3 tab).
 
 4. COPEN / CPRESS: extract_contact.py (see above). Its COPEN_<set>.rpt and
    CPRESS_<set>.rpt reports can be imported here as well.
@@ -272,8 +298,8 @@ Keep both scripts in the same folder as extract_stress_ranges.py.
      both tables from the INPUT tab of the fatigue workbook.
    - Button 1: select the .rpt files (hold Ctrl for several). The EffTension
      tab gets the effective tension and Z coordinate charts, the MechStrain
-     tab the strain charts, the LocalU2, COPEN and CPRESS tabs one chart
-     each, all with amber DBM bands and blue curve bands. The chart data are
+     tab the strain charts, the LocalU1, LocalU2, LocalU3, COPEN and CPRESS
+     tabs one chart each, all with amber DBM bands and blue curve bands. The chart data are
      on the same tabs, from column Q. For COPEN / CPRESS select the reports
      of all element sets together: each set is one block of columns and its
      lines are named "set: step".

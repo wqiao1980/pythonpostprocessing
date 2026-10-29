@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
 """
 extract_contact.py
-Extract the contact opening (COPEN) and contact pressure (CPRESS) along the
-pipeline KP from an Abaqus ODB, for the whole pipeline or for chosen element
-sets (e.g. a DBM middle set and a DBM shoulder set), and write one report per
-variable and set. The reports are imported with button 7 of the fatigue
-workbook, which plots them along KP with the DBM and curve sections shaded.
+Extract the contact opening (COPEN), contact pressure (CPRESS) and frictional
+shear stresses (CSHEAR1, CSHEAR2) along the pipeline KP from an Abaqus ODB, for
+the whole pipeline or for chosen element sets (e.g. a DBM middle set and a DBM
+shoulder set), for chosen steps or every step, and write one report per
+variable and set. The reports are imported with button 1 of
+PipelineResultPlots.xlsm (or button 7 of the fatigue workbook for COPEN and
+CPRESS), which plots them along KP with the DBM and curve sections shaded.
 
 Run with Abaqus Python, in the folder that also holds extract_stress_ranges.py
 (this script uses its KP and ODB routines):
@@ -13,11 +15,14 @@ Run with Abaqus Python, in the folder that also holds extract_stress_ranges.py
     abaqus python extract_contact.py --odb model.odb --list
     abaqus python extract_contact.py --odb model.odb --step 22 23
     abaqus python extract_contact.py --odb model.odb --step 22 23 --elset DBM_MIDDLE DBM_SHOULDER
+    abaqus python extract_contact.py --odb model.odb --all-steps --var CPRESS CSHEAR2
+    abaqus python extract_contact.py --odb model.odb --step-range 5 23 --var CPRESS CSHEAR2
     abaqus python extract_contact.py -h          # all options
 
 Output, in the output folder (default contact_reports):
     COPEN_<set>.rpt    contact opening along KP, one column per step
     CPRESS_<set>.rpt   contact pressure along KP, one column per step
+    CSHEAR1_<set>.rpt, CSHEAR2_<set>.rpt   frictional shear stress (with --var)
 """
 from __future__ import print_function
 import argparse
@@ -28,20 +33,26 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import extract_stress_ranges as es
+import extract_tension_depth as et
 
-VARIABLES = ("COPEN", "CPRESS")
+VARIABLES = ("COPEN", "CPRESS", "CSHEAR1", "CSHEAR2")
 OUT_DIR = "contact_reports"
 
 
 def parse_args(argv):
     ap = argparse.ArgumentParser(
-        description="COPEN / CPRESS along pipeline KP from an Abaqus ODB.")
+        description="COPEN / CPRESS / CSHEAR along pipeline KP from an Abaqus ODB.")
     ap.add_argument("--odb", required=True, help="ODB file")
     ap.add_argument("--step", nargs="+", metavar="STEP",
                     help="steps to report: number in the ODB (see --list) or a unique "
                          "part of the name (default: the last step)")
-    ap.add_argument("--var", nargs="+", choices=VARIABLES, default=list(VARIABLES),
-                    help="variables to extract (default: COPEN CPRESS)")
+    ap.add_argument("--step-range", nargs="+", type=int, metavar="N",
+                    help="step numbers in pairs FIRST LAST (inclusive); several ranges allowed")
+    ap.add_argument("--all-steps", action="store_true",
+                    help="report every step of the ODB (one column per step)")
+    ap.add_argument("--var", nargs="+", choices=VARIABLES, default=["COPEN", "CPRESS"],
+                    help="variables to extract: COPEN, CPRESS, CSHEAR1, CSHEAR2 "
+                         "(default: COPEN CPRESS)")
     ap.add_argument("--elset", nargs="+", metavar="NAME",
                     help="element sets to report, one report per set, e.g. DBM_MIDDLE "
                          "DBM_SHOULDER (default: the whole pipeline set)")
@@ -130,11 +141,20 @@ def contact_keys(frame, var, key_filter):
             and (not key_filter or key_filter.lower() in k.lower())]
 
 
+def better(var, new, old):
+    """True if new replaces old when several values meet at a node / KP:
+    smallest COPEN, largest CPRESS, largest magnitude CSHEAR (sign kept)."""
+    if var == "COPEN":
+        return new < old
+    if var == "CPRESS":
+        return new > old
+    return abs(new) > abs(old)
+
+
 def read_contact(frame, var, wanted, key_filter):
-    """{(instance, node): value}: smallest COPEN / largest CPRESS over the
-    contact output variables of the frame at the wanted nodes."""
+    """{(instance, node): value}: smallest COPEN / largest CPRESS / largest
+    |CSHEAR| over the contact output variables of the frame at the wanted nodes."""
     keys = contact_keys(frame, var, key_filter)
-    keep_smaller = (var == "COPEN")
     out = {}
 
     def put(iname, label, value):
@@ -142,7 +162,7 @@ def read_contact(frame, var, wanted, key_filter):
         if key not in wanted:
             return
         value = float(value[0]) if hasattr(value, "__len__") else float(value)
-        if key not in out or (value < out[key] if keep_smaller else value > out[key]):
+        if key not in out or better(var, value, out[key]):
             out[key] = value
 
     for k in keys:
@@ -164,11 +184,12 @@ def read_contact(frame, var, wanted, key_filter):
 
 
 def by_kp(values, node_kp_map, var):
-    """{KP: value}; several nodes at one KP give the smallest COPEN / largest CPRESS."""
+    """{KP: value}; several nodes at one KP give the smallest COPEN / largest
+    CPRESS / largest |CSHEAR|."""
     out = {}
     for key, v in values.items():
         kp = round(node_kp_map[key], 4)
-        if kp not in out or (v < out[kp] if var == "COPEN" else v > out[kp]):
+        if kp not in out or better(var, v, out[kp]):
             out[kp] = v
     return out
 
@@ -207,7 +228,8 @@ def list_odb(odb, frame_index):
             print("  %s" % k)
             found = True
     if not found:
-        print("  none - request COPEN and CPRESS in *CONTACT OUTPUT")
+        print("  none - request CSTRESS (CPRESS, CSHEAR1, CSHEAR2) and CDISP (COPEN) "
+              "in *CONTACT OUTPUT")
 
 
 def main():
@@ -227,8 +249,11 @@ def main():
         inst, _region, elems = es.get_region(odb)
         _order, _kp, node_kp, node_xyz = es.build_kp(inst, elems)
         names = list(odb.steps.keys())
-        steps = [es.resolve_step(odb, step_spec(s)) for s in args.step] if args.step \
-            else [names[-1]]
+        if args.all_steps:
+            steps = names
+        else:
+            steps = et.requested_steps(odb, args.step_range, args.step) or [names[-1]]
+        print("%d step(s): %s ... %s" % (len(steps), steps[0], steps[-1]))
         set_names = args.elset if args.elset else [es.ELSET]
         if not os.path.isdir(args.out_dir):
             os.makedirs(args.out_dir)
@@ -264,9 +289,11 @@ def main():
                 fh.write("Set: %s\n" % set_name)
                 fh.write("ODB: %s\n" % os.path.abspath(args.odb))
                 fh.write("Contact output: %s (%s value over these at each node)\n"
-                         % ("; ".join(used_keys), "smallest" if var == "COPEN" else "largest"))
+                         % ("; ".join(used_keys),
+                            {"COPEN": "smallest", "CPRESS": "largest"}.get(
+                                var, "largest magnitude, sign kept,")))
                 fh.write("Units: KP in m, %s in model %s units.\n"
-                         % (var, "length" if var == "COPEN" else "pressure"))
+                         % (var, "length" if var == "COPEN" else "stress"))
                 fh.write("\t".join(["KP [m]"] + [n for n, _d in columns]) + "\n")
                 for kp in sorted(rows + gap_rows(rows)):
                     fh.write("%.4f\t" % kp + "\t".join(
@@ -279,9 +306,13 @@ def main():
                     if var == "COPEN":
                         kp = max(d, key=lambda k: d[k])
                         print("  COPEN   %s: largest opening %.4g at KP %.2f m" % (name, d[kp], kp))
-                    else:
+                    elif var == "CPRESS":
                         kp = max(d, key=lambda k: d[k])
                         print("  CPRESS  %s: largest pressure %.4g at KP %.2f m" % (name, d[kp], kp))
+                    else:
+                        kp = max(d, key=lambda k: abs(d[k]))
+                        print("  %s %s: largest |shear| %.4g at KP %.2f m"
+                              % (var, name, d[kp], kp))
                 print("  -> %s (%d KP rows)" % (os.path.abspath(path), len(rows)))
     finally:
         odb.close()
